@@ -4,6 +4,18 @@ All notable changes to this project are documented here. The project follows [Se
 
 ## [Unreleased]
 
+## [5.0.2] - 2026-12-21
+
+### Fixed
+
+- Skip saved sessions when the bot lacks voice permissions so startup can continue for other servers.
+- Explain missing Connect or Speak permissions before queuing music.
+- Avoid a shutdown error in the unused Twitch client by registering only the HTTP source for Boocord streams.
+
+### Changed
+
+- Use English for application logs and internal errors while keeping Discord replies in German and English.
+
 ## [5.0.1] - 2026-11-09
 
 ### Changed
@@ -35,6 +47,7 @@ All notable changes to this project are documented here. The project follows [Se
 - Updated direct dependencies and constrained vulnerable transitive dependencies to patched versions
 - Added private vulnerability-reporting guidance and automated dependency updates
 
-[Unreleased]: https://github.com/BoocordStudios/BoocordMusicDiscord/compare/v5.0.1...HEAD
+[Unreleased]: https://github.com/BoocordStudios/BoocordMusicDiscord/compare/v5.0.2...HEAD
+[5.0.2]: https://github.com/BoocordStudios/BoocordMusicDiscord/releases/tag/v5.0.2
 [5.0.1]: https://github.com/BoocordStudios/BoocordMusicDiscord/releases/tag/v5.0.1
 [5.0.0]: https://github.com/BoocordStudios/BoocordMusicDiscord/releases/tag/v5.0.0
