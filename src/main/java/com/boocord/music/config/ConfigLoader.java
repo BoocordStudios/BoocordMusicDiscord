@@ -49,7 +49,7 @@ public final class ConfigLoader {
   private String getRequired(String name) {
     String value = getOptional(name);
     if (value == null || value.isBlank()) {
-      throw new IllegalStateException("Fehlende Umgebungsvariable: " + name);
+      throw new IllegalStateException("Missing environment variable: " + name);
     }
     return value.trim();
   }
@@ -67,7 +67,7 @@ public final class ConfigLoader {
       }
       return parsed;
     } catch (IllegalArgumentException exception) {
-      throw new IllegalStateException("Ungültige Zahl in " + name + ": " + value);
+      throw new IllegalStateException("Invalid number in " + name + ": " + value);
     }
   }
 
@@ -84,7 +84,7 @@ public final class ConfigLoader {
       }
       return parsed;
     } catch (IllegalArgumentException exception) {
-      throw new IllegalStateException("Ungültige Zahl in " + name + ": " + value);
+      throw new IllegalStateException("Invalid number in " + name + ": " + value);
     }
   }
 

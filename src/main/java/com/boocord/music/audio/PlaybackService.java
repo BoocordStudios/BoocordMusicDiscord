@@ -15,7 +15,7 @@ import com.sedmelluq.discord.lavaplayer.player.AudioLoadResultHandler;
 import com.sedmelluq.discord.lavaplayer.player.AudioPlayerManager;
 import com.sedmelluq.discord.lavaplayer.player.DefaultAudioPlayerManager;
 import com.sedmelluq.discord.lavaplayer.player.event.AudioEventAdapter;
-import com.sedmelluq.discord.lavaplayer.source.AudioSourceManagers;
+import com.sedmelluq.discord.lavaplayer.source.http.HttpAudioSourceManager;
 import com.sedmelluq.discord.lavaplayer.tools.FriendlyException;
 import com.sedmelluq.discord.lavaplayer.track.AudioPlaylist;
 import com.sedmelluq.discord.lavaplayer.track.AudioTrack;
@@ -42,6 +42,7 @@ import net.dv8tion.jda.api.entities.Member;
 import net.dv8tion.jda.api.entities.channel.middleman.AudioChannel;
 import net.dv8tion.jda.api.entities.channel.middleman.GuildMessageChannel;
 import net.dv8tion.jda.api.events.guild.voice.GuildVoiceUpdateEvent;
+import net.dv8tion.jda.api.exceptions.InsufficientPermissionException;
 
 public final class PlaybackService {
   private static final Logger LOGGER = Logger.getLogger(PlaybackService.class.getName());
@@ -67,7 +68,8 @@ public final class PlaybackService {
     this.apiClient = apiClient;
     this.databaseService = databaseService;
     this.playerManager = new DefaultAudioPlayerManager();
-    AudioSourceManagers.registerRemoteSources(playerManager);
+    // The Boocord API provides direct stream URLs, so no platform-specific clients are needed.
+    playerManager.registerSourceManager(new HttpAudioSourceManager());
     this.states = new ConcurrentHashMap<>();
     this.activeListening = new ConcurrentHashMap<>();
     this.persistTasks = new ConcurrentHashMap<>();
@@ -93,9 +95,21 @@ public final class PlaybackService {
           continue;
         }
 
+        if (!canPlayIn(guild, voiceChannel)) {
+          LOGGER.warning("Skipping saved session for guild " + guild.getId() + ", channel "
+              + voiceChannel.getId() + ". Missing VOICE_CONNECT or VOICE_SPEAK permission.");
+          continue;
+        }
+
         GuildPlaybackState state = getOrCreateState(guild);
         synchronized (state.lock()) {
-          connect(guild, state, voiceChannel, textChannel);
+          try {
+            connect(guild, state, voiceChannel, textChannel);
+          } catch (InsufficientPermissionException exception) {
+            LOGGER.warning("Skipping saved session for guild " + guild.getId() + ", channel "
+                + voiceChannel.getId() + ". Missing permission: " + exception.getPermission());
+            continue;
+          }
           state.setShuffleMode(session.shuffleMode());
           state.setControlMessageId(session.controlMessageId());
           state.setRepeatMode(RepeatMode.fromDatabaseValue(session.repeatMode()));
@@ -117,7 +131,7 @@ public final class PlaybackService {
         schedulePersist(state.guildId());
       }
     } catch (SQLException exception) {
-      throw new IllegalStateException("Sessions konnten nicht wiederhergestellt werden.", exception);
+      throw new IllegalStateException("Failed to restore playback sessions.", exception);
     }
   }
 
@@ -132,7 +146,7 @@ public final class PlaybackService {
           disconnect(state);
         }
       } catch (Exception exception) {
-        LOGGER.log(Level.WARNING, "Fehler beim Shutdown für Guild " + guildId, exception);
+        LOGGER.log(Level.WARNING, "Shutdown failed for guild " + guildId, exception);
       }
     }
     scheduler.shutdownNow();
@@ -182,6 +196,10 @@ public final class PlaybackService {
     return Math.max(0L, (System.currentTimeMillis() - startedAt) / 1_000L);
   }
 
+  private static boolean canPlayIn(Guild guild, AudioChannel channel) {
+    return guild.getSelfMember().hasPermission(channel, Permission.VOICE_CONNECT, Permission.VOICE_SPEAK);
+  }
+
   public String getVoiceAccessError(Member member, Guild guild, boolean requirePlayback) {
     return getVoiceAccessError(member, guild, requirePlayback, UserLanguage.GERMAN);
   }
@@ -192,20 +210,32 @@ public final class PlaybackService {
       boolean requirePlayback,
       UserLanguage language
   ) {
+    UserFacingException error = voiceAccessFailure(member, guild, requirePlayback);
+    return error == null ? null : error.getMessage(language);
+  }
+
+  private UserFacingException voiceAccessFailure(Member member, Guild guild, boolean requirePlayback) {
     if (member == null || member.getVoiceState() == null || !member.getVoiceState().inAudioChannel()) {
-      return language.text("Du musst in einem Voice-Channel sein.", "You need to be in a voice channel.");
+      return new UserFacingException("Du musst in einem Voice-Channel sein.", "You need to be in a voice channel.");
+    }
+
+    AudioChannel userChannel = member.getVoiceState().getChannel();
+    if (!requirePlayback && userChannel != null && !canPlayIn(guild, userChannel)) {
+      return new UserFacingException(
+          "Ich brauche in diesem Sprachkanal die Berechtigungen „Verbinden“ und „Sprechen“.",
+          "I need the Connect and Speak permissions in this voice channel."
+      );
     }
 
     GuildPlaybackState state = states.get(guild.getId());
     if (state == null || state.voiceChannelId() == null) {
       return requirePlayback
-          ? language.text("Aktuell läuft keine Wiedergabe.", "Nothing is currently playing.")
+          ? new UserFacingException("Aktuell läuft keine Wiedergabe.", "Nothing is currently playing.")
           : null;
     }
 
-    AudioChannel userChannel = member.getVoiceState().getChannel();
     if (userChannel == null || !state.voiceChannelId().equals(userChannel.getId())) {
-      return language.text(
+      return new UserFacingException(
           "Du musst im gleichen Voice-Channel wie der Bot sein.",
           "You need to be in the same voice channel as the bot."
       );
@@ -232,9 +262,9 @@ public final class PlaybackService {
       boolean playImmediately,
       UserLanguage language
   ) {
-    String accessError = getVoiceAccessError(member, guild, false, language);
+    UserFacingException accessError = voiceAccessFailure(member, guild, false);
     if (accessError != null) {
-      throw new UserFacingException(accessError);
+      throw accessError;
     }
 
     Song sanitized = apiClient.toSessionSong(song);
@@ -275,9 +305,9 @@ public final class PlaybackService {
       boolean shuffle,
       UserLanguage language
   ) {
-    String accessError = getVoiceAccessError(member, guild, false, language);
+    UserFacingException accessError = voiceAccessFailure(member, guild, false);
     if (accessError != null) {
-      throw new UserFacingException(accessError);
+      throw accessError;
     }
 
     List<Song> nextSongs = shuffle ? ShuffleUtils.shuffledCopy(songs) : new ArrayList<>(songs);
@@ -352,7 +382,7 @@ public final class PlaybackService {
     try {
       databaseService.deletePlaybackSession(guildId);
     } catch (SQLException exception) {
-      throw new IllegalStateException("Playback-Session konnte nicht gelöscht werden.", exception);
+      throw new IllegalStateException("Failed to delete playback session.", exception);
     }
     states.remove(guildId);
   }
@@ -459,7 +489,7 @@ public final class PlaybackService {
         return;
       }
     } catch (Exception exception) {
-      LOGGER.log(Level.FINE, "Control-Message konnte nicht aktualisiert werden.", exception);
+      LOGGER.log(Level.FINE, "Failed to update playback controls.", exception);
     }
 
     var message = channel.sendMessageComponents(
@@ -644,7 +674,7 @@ public final class PlaybackService {
           }
         }
       } catch (RuntimeException exception) {
-        LOGGER.log(Level.WARNING, "Shuffle-Refill fehlgeschlagen.", exception);
+        LOGGER.log(Level.WARNING, "Failed to refill the shuffle queue.", exception);
       }
     }
 
@@ -656,10 +686,10 @@ public final class PlaybackService {
   private void startSong(Guild guild, GuildPlaybackState state, Song song, boolean replacingCurrent) {
     Song sanitized = apiClient.toSessionSong(song);
     if (sanitized == null || sanitized.streamUrl() == null) {
-      throw new IllegalStateException("Der Song enthält keine gültige Audio-URL.");
+      throw new IllegalStateException("The song has no valid audio URL.");
     }
 
-    LOGGER.info(() -> "Lade Song für Guild " + guild.getId() + ": " + sanitized.name()
+    LOGGER.info(() -> "Loading song for guild " + guild.getId() + ": " + sanitized.name()
         + " (ID " + sanitized.id() + ")");
 
     long loadVersion;
@@ -679,7 +709,7 @@ public final class PlaybackService {
       }
 
       if (throwable != null) {
-        LOGGER.log(Level.WARNING, "Track konnte nicht geladen werden.", throwable);
+        LOGGER.log(Level.WARNING, "Failed to load track.", throwable);
         sendPlaybackNotice(
             guild.getId(),
             state.language().text("Wiedergabeproblem", "Playback problem"),
@@ -703,7 +733,7 @@ public final class PlaybackService {
             state.textChannelId()
         );
         if (voiceChannel == null || textChannel == null) {
-          throw new IllegalStateException("Voice- oder Text-Channel für die Wiedergabe ist nicht mehr verfügbar.");
+          throw new IllegalStateException("The voice or text channel for playback is no longer available.");
         }
         connect(guild, state, voiceChannel, textChannel);
         state.setCurrentSong(sanitized);
@@ -711,7 +741,7 @@ public final class PlaybackService {
         state.touch();
       }
 
-      LOGGER.info(() -> "Starte Song in Guild " + guild.getId() + ": " + sanitized.name());
+      LOGGER.info(() -> "Starting playback in guild " + guild.getId() + ": " + sanitized.name());
       syncControlMessage(guild.getId());
       schedulePersist(guild.getId());
     });
@@ -734,7 +764,7 @@ public final class PlaybackService {
         }
 
         if (selectedTrack == null) {
-          future.completeExceptionally(new IllegalStateException("Keine Audioquelle gefunden."));
+          future.completeExceptionally(new IllegalStateException("No audio source found."));
           return;
         }
 
@@ -744,7 +774,7 @@ public final class PlaybackService {
 
       @Override
       public void noMatches() {
-        future.completeExceptionally(new IllegalStateException("Keine Audioquelle gefunden."));
+        future.completeExceptionally(new IllegalStateException("No audio source found."));
       }
 
       @Override
@@ -842,7 +872,7 @@ public final class PlaybackService {
         databaseService.savePlaybackSession(snapshot);
       }
     } catch (SQLException exception) {
-      LOGGER.log(Level.WARNING, "Session-Persistenz fehlgeschlagen für Guild " + state.guildId(), exception);
+      LOGGER.log(Level.WARNING, "Failed to save playback session for guild " + state.guildId(), exception);
     }
   }
 
@@ -861,7 +891,7 @@ public final class PlaybackService {
         databaseService.deletePlaybackSession(state.guildId());
         states.remove(state.guildId());
       } catch (SQLException exception) {
-        LOGGER.log(Level.WARNING, "Idle-Disconnect Cleanup fehlgeschlagen.", exception);
+        LOGGER.log(Level.WARNING, "Cleanup after idle disconnect failed.", exception);
       }
     }, config.player().idleTimeoutMs(), TimeUnit.MILLISECONDS);
     state.setIdleDisconnectFuture(future);
@@ -928,7 +958,7 @@ public final class PlaybackService {
     try {
       databaseService.updateUserStats(userId, seconds);
     } catch (SQLException exception) {
-      LOGGER.log(Level.WARNING, "Hörzeit konnte nicht gespeichert werden.", exception);
+      LOGGER.log(Level.WARNING, "Failed to save listening time.", exception);
     }
   }
 

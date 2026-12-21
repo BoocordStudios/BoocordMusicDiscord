@@ -75,20 +75,20 @@ public final class BoocordMusicApplication {
       try {
         interactionListener.shutdown();
         playbackService.shutdown();
-      } catch (Exception exception) {
-        LOGGER.log(Level.WARNING, "Fehler beim Playback-Shutdown.", exception);
+      } catch (Exception | LinkageError exception) {
+        LOGGER.log(Level.WARNING, "Failed to shut down playback.", exception);
       }
 
       try {
         databaseService.close();
       } catch (Exception exception) {
-        LOGGER.log(Level.WARNING, "Fehler beim Datenbank-Shutdown.", exception);
+        LOGGER.log(Level.WARNING, "Failed to close the database connection pool.", exception);
       }
 
       try {
         jda.shutdownNow();
       } catch (Exception exception) {
-        LOGGER.log(Level.WARNING, "Fehler beim Discord-Shutdown.", exception);
+        LOGGER.log(Level.WARNING, "Failed to shut down the Discord client.", exception);
       }
     }));
   }

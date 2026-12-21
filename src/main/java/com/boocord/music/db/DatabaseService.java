@@ -353,7 +353,7 @@ public final class DatabaseService implements AutoCloseable {
     try {
       return gson.fromJson(raw, Song.class);
     } catch (RuntimeException exception) {
-      LOGGER.log(Level.WARNING, "Ungültige Songdaten in einer gespeicherten Playback-Session.", exception);
+      LOGGER.log(Level.WARNING, "Invalid song data in a saved playback session.", exception);
       return null;
     }
   }
@@ -366,7 +366,7 @@ public final class DatabaseService implements AutoCloseable {
       List<Song> songs = gson.fromJson(raw, SONG_LIST_TYPE);
       return songs == null ? List.of() : songs.stream().filter(Objects::nonNull).toList();
     } catch (RuntimeException exception) {
-      LOGGER.log(Level.WARNING, "Ungültige Queue-Daten in einer gespeicherten Playback-Session.", exception);
+      LOGGER.log(Level.WARNING, "Invalid queue data in a saved playback session.", exception);
       return List.of();
     }
   }

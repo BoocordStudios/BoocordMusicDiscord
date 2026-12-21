@@ -56,7 +56,7 @@ public final class InteractionListener extends ListenerAdapter {
   public void onSlashCommandInteraction(SlashCommandInteractionEvent event) {
     event.deferReply().queue(
         ignored -> executorService.execute(() -> processSlashCommand(event)),
-        failure -> LOGGER.log(Level.WARNING, "Slash-Command konnte nicht bestätigt werden.", failure)
+        failure -> LOGGER.log(Level.WARNING, "Failed to acknowledge slash command.", failure)
     );
   }
 
@@ -68,7 +68,7 @@ public final class InteractionListener extends ListenerAdapter {
 
     event.deferReply(true).queue(
         ignored -> executorService.execute(() -> processButton(event)),
-        failure -> LOGGER.log(Level.WARNING, "Button-Interaktion konnte nicht bestätigt werden.", failure)
+        failure -> LOGGER.log(Level.WARNING, "Failed to acknowledge button interaction.", failure)
     );
   }
 
@@ -77,7 +77,7 @@ public final class InteractionListener extends ListenerAdapter {
     try {
       handleSlashCommand(event);
     } catch (Exception exception) {
-      logInteractionFailure("Slash-Command /" + event.getName(), exception);
+      logInteractionFailure("Slash command /" + event.getName(), exception);
       String message = exception instanceof UserFacingException userFacingException
           ? userFacingException.getMessage(language())
           : language().text(
@@ -123,7 +123,7 @@ public final class InteractionListener extends ListenerAdapter {
     try {
       playbackService.handleVoiceStateUpdate(event);
     } catch (Exception exception) {
-      LOGGER.log(Level.WARNING, "Fehler bei voiceStateUpdate.", exception);
+      LOGGER.log(Level.WARNING, "Failed to process voice state update.", exception);
     }
   }
 
@@ -713,7 +713,7 @@ public final class InteractionListener extends ListenerAdapter {
     try {
       return databaseService.getUserLanguage(userId);
     } catch (SQLException exception) {
-      LOGGER.log(Level.WARNING, "Nutzersprache konnte nicht geladen werden.", exception);
+      LOGGER.log(Level.WARNING, "Failed to load user language.", exception);
       return UserLanguage.GERMAN;
     }
   }
@@ -777,11 +777,11 @@ public final class InteractionListener extends ListenerAdapter {
   }
 
   private void logInteractionFailure(String interaction, Exception exception) {
-    if (exception instanceof UserFacingException) {
-      LOGGER.log(Level.INFO, "{0} abgelehnt: {1}", new Object[]{interaction, exception.getMessage()});
+    if (exception instanceof UserFacingException rejection) {
+      LOGGER.log(Level.INFO, "{0} rejected: {1}", new Object[]{interaction, rejection.getMessage(UserLanguage.ENGLISH)});
       return;
     }
 
-    LOGGER.log(Level.WARNING, "Unerwarteter Fehler bei " + interaction + ".", exception);
+    LOGGER.log(Level.WARNING, "Unexpected error handling " + interaction + ".", exception);
   }
 }
