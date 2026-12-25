@@ -61,6 +61,7 @@
     <jsoup.version>1.23.2</jsoup.version>
     <rhino.version>1.7.15.1</rhino.version>
     <junit.version>5.14.4</junit.version>
+    <mockito.version>5.23.0</mockito.version>
   </properties>
 
   <repositories>
@@ -163,6 +164,12 @@
       <groupId>org.junit.jupiter</groupId>
       <artifactId>junit-jupiter</artifactId>
       <version>${junit.version}</version>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.mockito</groupId>
+      <artifactId>mockito-core</artifactId>
+      <version>${mockito.version}</version>
       <scope>test</scope>
     </dependency>
   </dependencies>
