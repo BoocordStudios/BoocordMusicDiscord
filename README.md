@@ -92,6 +92,21 @@ Environment variables take precedence over values in the local `.env` file.
 | `API_RETRY_COUNT` | No | `2` | Additional attempts after a failed API request; maximum 10 |
 | `PLAYLIST_CACHE_TTL_MS` | No | `60000` | Playlist cache lifetime; minimum 1000 ms |
 | `SONG_CACHE_TTL_MS` | No | `600000` | Song cache lifetime; minimum 1000 ms |
+| `DIAGNOSTICS_SECONDS` | No | `0` | Set to 1–300 for a single measurement starting 60 seconds after the bot is ready. Zero disables automatic measurements. |
+
+## Console diagnostics
+
+Enter these commands in the process console (for example, Pelican). They are unavailable in Discord.
+
+| Command | Result |
+| --- | --- |
+| `diag status` | Show startup restore counts, current voice connections and player states. |
+| `diag 60` | Measure CPU and Discord activity for 60 seconds. The duration is optional and accepts 1–300 seconds. |
+| `diag stop` | Cancel a scheduled or active measurement. |
+
+For idle measurements, wait until startup has settled, check `diag status` and leave playback idle during the sample. If the panel does not forward console input, set `DIAGNOSTICS_SECONDS=60` in the environment or `.env`, restart and look for the `[diag]` lines. Reset it to zero before the next restart.
+
+CPU percentages are averages over the measured interval, with 100% representing one logical core. The Linux cgroup counter, when available, includes all processes in that group. Its scope depends on the container setup. The eight busiest Java threads are ranked by CPU time measured at both endpoints. Native JVM workers and short-lived threads can make process CPU higher than the Java thread total. GC time is elapsed collection time. JDA events are counted only during the measurement. Restore counts refer to submitted loads, which may subsequently fail.
 
 ## Platform-specific builds
 

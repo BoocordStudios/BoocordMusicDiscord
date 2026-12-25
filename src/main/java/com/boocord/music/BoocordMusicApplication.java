@@ -36,7 +36,9 @@ public final class BoocordMusicApplication {
   }
 
   public static void main(String[] args) throws Exception {
-    BotConfig config = new ConfigLoader().load();
+    ConfigLoader loader = new ConfigLoader();
+    BotConfig config = loader.load();
+    int diagnosticsSeconds = loader.diagnosticsSeconds();
     DatabaseService databaseService = new DatabaseService(config.database());
     databaseService.initialize();
     MessageRequest.setDefaultMentions(java.util.Set.of());
@@ -59,7 +61,9 @@ public final class BoocordMusicApplication {
         paginationService
     );
 
+    var diagnostics = new ConsoleDiagnostics(jda, playbackService, System.out);
     Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+      diagnostics.close();
       try {
         interactionListener.shutdown();
         playbackService.shutdown();
@@ -83,5 +87,6 @@ public final class BoocordMusicApplication {
     playbackService.restoreSessions();
     jda.addEventListener(interactionListener);
     CommandRegistrar.register(jda);
+    diagnostics.start(System.in, diagnosticsSeconds);
   }
 }

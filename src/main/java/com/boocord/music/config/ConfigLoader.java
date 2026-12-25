@@ -46,6 +46,10 @@ public final class ConfigLoader {
     );
   }
 
+  public int diagnosticsSeconds() {
+    return getInt("DIAGNOSTICS_SECONDS", 0, 0, 300);
+  }
+
   private String getRequired(String name) {
     String value = getOptional(name);
     if (value == null || value.isBlank()) {

@@ -19,6 +19,17 @@ class ConfigLoaderTest {
   }
 
   @Test
+  void startupMeasurementIsOptInAndBounded() {
+    var values = requiredValues();
+    var loader = new ConfigLoader(values::get);
+    assertEquals(0, loader.diagnosticsSeconds());
+    values.put("DIAGNOSTICS_SECONDS", "60");
+    assertEquals(60, loader.diagnosticsSeconds());
+    values.put("DIAGNOSTICS_SECONDS", "301");
+    assertThrows(IllegalStateException.class, loader::diagnosticsSeconds);
+  }
+
+  @Test
   void rejectsMissingRequiredValues() {
     Map<String, String> values = requiredValues();
     values.remove("DISCORD_TOKEN");
