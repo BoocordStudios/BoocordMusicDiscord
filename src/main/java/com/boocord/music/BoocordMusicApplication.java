@@ -8,9 +8,6 @@ import com.boocord.music.db.DatabaseService;
 import com.boocord.music.discord.CommandRegistrar;
 import com.boocord.music.discord.InteractionListener;
 import com.boocord.music.discord.PaginationService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.ScheduledExecutorService;
-import java.util.concurrent.TimeUnit;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 import moe.kyokobot.libdave.NativeDaveFactory;
@@ -31,18 +28,22 @@ public final class BoocordMusicApplication {
   private BoocordMusicApplication() {
   }
 
+  static JDABuilder gatewayBuilder(String token) {
+    // JDA always requests GUILDS. Slash commands and buttons arrive independently of message intents.
+    return JDABuilder.createLight(token, GatewayIntent.GUILD_VOICE_STATES)
+        .enableCache(CacheFlag.VOICE_STATE)
+        .setMemberCachePolicy(MemberCachePolicy.VOICE);
+  }
+
   public static void main(String[] args) throws Exception {
     BotConfig config = new ConfigLoader().load();
     DatabaseService databaseService = new DatabaseService(config.database());
     databaseService.initialize();
     MessageRequest.setDefaultMentions(java.util.Set.of());
 
-    JDA jda = JDABuilder.createDefault(config.discordToken())
-        .enableIntents(
-            GatewayIntent.GUILD_VOICE_STATES
-        )
-        .enableCache(CacheFlag.VOICE_STATE)
-        .setMemberCachePolicy(MemberCachePolicy.VOICE)
+    JDA jda = gatewayBuilder(config.discordToken())
+        .setStatus(OnlineStatus.ONLINE)
+        .setActivity(Activity.playing("music.boocord.com"))
         .setAudioModuleConfig(new AudioModuleConfig()
             .withDaveSessionFactory(new LDJDADaveSessionFactory(new NativeDaveFactory())))
         .build()
@@ -58,16 +59,7 @@ public final class BoocordMusicApplication {
         paginationService
     );
 
-    ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor();
-    Runnable presenceTask = () -> jda.getPresence().setPresence(
-        OnlineStatus.ONLINE,
-        Activity.playing("music.boocord.com")
-    );
-    presenceTask.run();
-    scheduler.scheduleAtFixedRate(presenceTask, 5, 5, TimeUnit.MINUTES);
-
     Runtime.getRuntime().addShutdownHook(new Thread(() -> {
-      scheduler.shutdownNow();
       try {
         interactionListener.shutdown();
         playbackService.shutdown();
