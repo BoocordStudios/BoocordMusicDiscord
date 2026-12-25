@@ -58,10 +58,6 @@ public final class BoocordMusicApplication {
         paginationService
     );
 
-    jda.addEventListener(interactionListener);
-    CommandRegistrar.register(jda);
-    playbackService.restoreSessions();
-
     ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor();
     Runnable presenceTask = () -> jda.getPresence().setPresence(
         OnlineStatus.ONLINE,
@@ -91,5 +87,9 @@ public final class BoocordMusicApplication {
         LOGGER.log(Level.WARNING, "Failed to shut down the Discord client.", exception);
       }
     }));
+
+    playbackService.restoreSessions();
+    jda.addEventListener(interactionListener);
+    CommandRegistrar.register(jda);
   }
 }

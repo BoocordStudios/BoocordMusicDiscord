@@ -125,7 +125,7 @@ Playlist loading, search results, `/play` matching, and shuffle use up to 10,000
 | `/shuffle`, `/loop`, `/repeat` | Control playback modes |
 | `/requestsong` | Enqueue a song by API ID |
 | `/lyrics` | Show lyrics for the current song |
-| `/favorites`, `/favoplay`, `/favotoggle` | Manage and play favorites |
+| `/favorites`, `/favoplay`, `/favotoggle` | Manage favorites. `/favoplay` turns off repeat and catalog refill, then shuffles favorites once. The current track finishes and counts toward the list if it is a favorite. |
 | `/volume` | Set volume from 0.0 to 2.0 |
 | `/stats` | Show personal listening time |
 | `/language` | Select German or English |

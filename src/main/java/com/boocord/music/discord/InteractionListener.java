@@ -2,14 +2,19 @@ package com.boocord.music.discord;
 
 import com.boocord.music.api.BoocordApiClient;
 import com.boocord.music.audio.PlaybackService;
+import com.boocord.music.audio.PlaybackService.PlaybackRequest;
 import com.boocord.music.db.DatabaseService;
 import com.boocord.music.model.RepeatMode;
 import com.boocord.music.model.Song;
 import com.boocord.music.model.UserLanguage;
 import com.boocord.music.util.AppConstants;
+import com.boocord.music.util.ShuffleUtils;
 import com.boocord.music.util.UserFacingException;
 import java.sql.SQLException;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.logging.Level;
@@ -22,6 +27,7 @@ import net.dv8tion.jda.api.events.guild.voice.GuildVoiceUpdateEvent;
 import net.dv8tion.jda.api.events.interaction.command.SlashCommandInteractionEvent;
 import net.dv8tion.jda.api.events.interaction.component.ButtonInteractionEvent;
 import net.dv8tion.jda.api.hooks.ListenerAdapter;
+import net.dv8tion.jda.api.interactions.InteractionHook;
 
 public final class InteractionListener extends ListenerAdapter {
   private static final Logger LOGGER = Logger.getLogger(InteractionListener.class.getName());
@@ -31,7 +37,9 @@ public final class InteractionListener extends ListenerAdapter {
   private final PlaybackService playbackService;
   private final PaginationService paginationService;
   private final ExecutorService executorService;
+  private final ExecutorService stopExecutor = Executors.newFixedThreadPool(2);
   private final ThreadLocal<UserLanguage> interactionLanguage;
+  private final Map<String, CompletableFuture<Void>> pendingStops = new ConcurrentHashMap<>();
 
   public InteractionListener(
       BoocordApiClient apiClient,
@@ -49,15 +57,73 @@ public final class InteractionListener extends ListenerAdapter {
   }
 
   public void shutdown() {
+    stopExecutor.shutdownNow();
     executorService.shutdownNow();
   }
 
   @Override
   public void onSlashCommandInteraction(SlashCommandInteractionEvent event) {
+    if ("stop".equals(event.getName()) && event.getGuild() != null) {
+      submitStop(event.getGuild(), event.deferReply().submit(), () -> processSlashCommand(event, null));
+      return;
+    }
+    var registration = registerInOrder(event);
     event.deferReply().queue(
-        ignored -> executorService.execute(() -> processSlashCommand(event)),
-        failure -> LOGGER.log(Level.WARNING, "Failed to acknowledge slash command.", failure)
+        ignored -> registration.thenAcceptAsync(request -> processSlashCommand(event, request), executorService),
+        failure -> {
+          registration.thenAccept(request -> {
+            if (request != null) {
+              request.close();
+            }
+          });
+          LOGGER.log(Level.WARNING, "Failed to acknowledge slash command.", failure);
+        }
     );
+  }
+
+  // Discord acknowledgements may arrive out of order. Delay only registration behind a
+  // preceding stop. Song searches themselves never hold up a later stop.
+  private synchronized CompletableFuture<PlaybackRequest> registerInOrder(SlashCommandInteractionEvent event) {
+    String id = event.getGuild() == null ? null : event.getGuild().getId();
+    var previous = id == null ? null : pendingStops.get(id);
+    if (previous == null) {
+      return CompletableFuture.completedFuture(beginRequest(event));
+    }
+    var prepared = switch (event.getName()) {
+      case "play", "requestsong", "shuffle", "favoplay" -> playbackService.prepareRequest(id, event.getMember());
+      default -> null;
+    };
+    if (prepared == null) {
+      return CompletableFuture.completedFuture(null);
+    }
+    var registration = previous.thenApply(ignored -> prepared.get());
+    rememberCompletion(id, registration);
+    return registration;
+  }
+
+  private synchronized void submitStop(Guild guild, CompletableFuture<?> acknowledged, Runnable action) {
+    String id = guild.getId();
+    var previous = pendingStops.getOrDefault(id, CompletableFuture.completedFuture(null));
+    rememberCompletion(id, previous.thenCompose(ignored -> acknowledged).thenRunAsync(action, stopExecutor));
+  }
+
+  private void rememberCompletion(String id, CompletableFuture<?> work) {
+    var done = work.<Void>handle((ignored, error) -> {
+      if (error != null) {
+        LOGGER.log(Level.WARNING, "Failed to process playback interaction.", error);
+      }
+      return null;
+    });
+    pendingStops.put(id, done);
+    done.thenRun(() -> pendingStops.remove(id, done));
+  }
+
+  private PlaybackRequest beginRequest(SlashCommandInteractionEvent event) {
+    return switch (event.getName()) {
+      case "play", "requestsong", "shuffle", "favoplay" -> event.getGuild() == null
+          ? null : playbackService.beginRequest(event.getGuild().getId(), event.getMember());
+      default -> null;
+    };
   }
 
   @Override
@@ -66,16 +132,20 @@ public final class InteractionListener extends ListenerAdapter {
       return;
     }
 
+    if (AppConstants.ButtonIds.STOP.equals(event.getComponentId()) && event.getGuild() != null) {
+      submitStop(event.getGuild(), event.deferReply(true).submit(), () -> processButton(event));
+      return;
+    }
     event.deferReply(true).queue(
         ignored -> executorService.execute(() -> processButton(event)),
         failure -> LOGGER.log(Level.WARNING, "Failed to acknowledge button interaction.", failure)
     );
   }
 
-  private void processSlashCommand(SlashCommandInteractionEvent event) {
-    interactionLanguage.set(loadLanguage(event.getUser().getId()));
-    try {
-      handleSlashCommand(event);
+  private void processSlashCommand(SlashCommandInteractionEvent event, PlaybackRequest request) {
+    try (request) {
+      interactionLanguage.set(loadLanguage(event.getUser().getId()));
+      handleSlashCommand(event, request);
     } catch (Exception exception) {
       logInteractionFailure("Slash command /" + event.getName(), exception);
       String message = exception instanceof UserFacingException userFacingException
@@ -127,7 +197,13 @@ public final class InteractionListener extends ListenerAdapter {
     }
   }
 
-  private void handleSlashCommand(SlashCommandInteractionEvent event) throws SQLException {
+  void handleSlashCommand(SlashCommandInteractionEvent event) throws SQLException {
+    try (var request = beginRequest(event)) {
+      handleSlashCommand(event, request);
+    }
+  }
+
+  private void handleSlashCommand(SlashCommandInteractionEvent event, PlaybackRequest request) throws SQLException {
     if ("language".equals(event.getName())) {
       handleLanguage(event);
       return;
@@ -148,19 +224,19 @@ public final class InteractionListener extends ListenerAdapter {
     }
 
     switch (event.getName()) {
-      case "play" -> handlePlay(event, guild, member, channel);
+      case "play" -> handlePlay(event, guild, member, channel, request);
       case "playlist" -> handlePlaylist(event);
       case "search" -> handleSearch(event);
       case "queue" -> handleQueue(event);
       case "skip" -> handleSkip(event, guild, member);
-      case "pause" -> handlePause(event, guild, member);
-      case "resume" -> handleResume(event, guild, member);
-      case "stop" -> handleStop(event, guild, member);
-      case "shuffle" -> handleShuffle(event, guild, member, channel);
-      case "requestsong" -> handleRequestSong(event, guild, member, channel);
-      case "lyrics" -> handleLyrics(event);
+      case "pause" -> handlePause(event, guild, member, true);
+      case "resume" -> handlePause(event, guild, member, false);
+      case "stop" -> handleStop(event.getHook(), guild, member);
+      case "shuffle" -> handleShuffle(event, guild, member, channel, request);
+      case "requestsong" -> handleRequestSong(event, guild, member, channel, request);
+      case "lyrics" -> handleLyrics(event.getHook(), guild.getId(), event.getUser().getId());
       case "favorites" -> handleFavorites(event);
-      case "favoplay" -> handleFavoritesPlay(event, guild, member, channel);
+      case "favoplay" -> handleFavoritesPlay(event, guild, member, channel, request);
       case "volume" -> handleVolume(event, guild, member);
       case "loop" -> handleLoop(event, guild, member);
       case "repeat" -> handleRepeat(event, guild, member);
@@ -175,7 +251,7 @@ public final class InteractionListener extends ListenerAdapter {
     }
   }
 
-  private void handleButton(ButtonInteractionEvent event) throws SQLException {
+  void handleButton(ButtonInteractionEvent event) throws SQLException {
     Guild guild = event.getGuild();
     Member member = event.getMember();
     if (guild == null || member == null) {
@@ -192,9 +268,9 @@ public final class InteractionListener extends ListenerAdapter {
     switch (event.getComponentId()) {
       case AppConstants.ButtonIds.PAUSE_RESUME -> handlePauseResumeButton(event, guild, member);
       case AppConstants.ButtonIds.SKIP -> handleSkipButton(event, guild, member);
-      case AppConstants.ButtonIds.STOP -> handleStopButton(event, guild, member);
+      case AppConstants.ButtonIds.STOP -> handleStop(event.getHook(), guild, member);
       case AppConstants.ButtonIds.TOGGLE_FAVORITE -> handleFavoriteButton(event, guild);
-      case AppConstants.ButtonIds.LYRICS -> handleLyricsButton(event, guild);
+      case AppConstants.ButtonIds.LYRICS -> handleLyrics(event.getHook(), guild.getId(), event.getUser().getId());
       case AppConstants.ButtonIds.TOGGLE_SHUFFLE -> handleShuffleButton(event, guild, member);
       case AppConstants.ButtonIds.TOGGLE_LOOP_SONG -> handleLoopButton(event, guild, member);
       case AppConstants.ButtonIds.TOGGLE_REPEAT_QUEUE -> handleRepeatButton(event, guild, member);
@@ -207,7 +283,8 @@ public final class InteractionListener extends ListenerAdapter {
     }
   }
 
-  private void handlePlay(SlashCommandInteractionEvent event, Guild guild, Member member, GuildMessageChannel channel) {
+  private void handlePlay(SlashCommandInteractionEvent event, Guild guild, Member member,
+      GuildMessageChannel channel, PlaybackRequest request) {
     String query = event.getOption("query").getAsString();
     Song song = apiClient.resolvePlayQuery(query);
     if (song == null) {
@@ -220,9 +297,7 @@ public final class InteractionListener extends ListenerAdapter {
       return;
     }
 
-    boolean playImmediately = playbackService.getState(guild.getId()) != null
-        && playbackService.getState(guild.getId()).shuffleMode();
-    playbackService.enqueueSong(guild, member, channel, song, playImmediately, language());
+    boolean playImmediately = request.play(guild, channel, song, language());
 
     event.getHook().editOriginalComponents(
         ComponentFactory.createInfo(
@@ -296,58 +371,36 @@ public final class InteractionListener extends ListenerAdapter {
     ).useComponentsV2().queue();
   }
 
-  private void handlePause(SlashCommandInteractionEvent event, Guild guild, Member member) {
+  private void handlePause(SlashCommandInteractionEvent event, Guild guild, Member member, boolean paused) {
     String error = voiceAccessError(member, guild, true);
     if (error != null) {
       event.getHook().editOriginalComponents(errorInfo(error)).useComponentsV2().queue();
       return;
     }
+    playbackService.setPaused(guild.getId(), paused);
+    replyPauseState(event.getHook(), paused);
+  }
 
-    String result = playbackService.togglePause(guild.getId());
-    event.getHook().editOriginalComponents(
+  private void replyPauseState(InteractionHook hook, boolean paused) {
+    hook.editOriginalComponents(
         info(
-            "paused".equals(result) ? "Wiedergabe pausiert" : "Wiedergabe fortgesetzt",
-            "paused".equals(result) ? "Playback paused" : "Playback resumed",
-            "paused".equals(result) ? "Die Wiedergabe wurde pausiert." : "Die Wiedergabe läuft wieder.",
-            "paused".equals(result) ? "Playback has been paused." : "Playback is running again."
+            paused ? "Wiedergabe pausiert" : "Wiedergabe aktiv",
+            paused ? "Playback paused" : "Playback active",
+            paused ? "Die Wiedergabe ist pausiert." : "Die Wiedergabe läuft.",
+            paused ? "Playback is paused." : "Playback is running."
         )
     ).useComponentsV2().queue();
   }
 
-  private void handleResume(SlashCommandInteractionEvent event, Guild guild, Member member) {
-    String error = voiceAccessError(member, guild, true);
-    if (error != null) {
-      event.getHook().editOriginalComponents(errorInfo(error)).useComponentsV2().queue();
-      return;
-    }
-
-    var state = playbackService.getState(guild.getId());
-    if (state == null || !state.audioPlayer().isPaused()) {
-      event.getHook().editOriginalComponents(
-          info("Keine Pause aktiv", "Not paused", "Die Wiedergabe ist bereits aktiv.", "Playback is already active.")
-      ).useComponentsV2().queue();
-      return;
-    }
-
-    playbackService.togglePause(guild.getId());
-    event.getHook().editOriginalComponents(
-        info("Wiedergabe fortgesetzt", "Playback resumed", "Die Wiedergabe läuft wieder.", "Playback is running again.")
-    ).useComponentsV2().queue();
-  }
-
-  private void handleStop(SlashCommandInteractionEvent event, Guild guild, Member member) {
-    String error = voiceAccessError(member, guild, true);
-    if (error != null) {
-      event.getHook().editOriginalComponents(errorInfo(error)).useComponentsV2().queue();
-      return;
-    }
-    playbackService.stop(guild.getId());
-    event.getHook().editOriginalComponents(
+  private void handleStop(InteractionHook hook, Guild guild, Member member) {
+    playbackService.stop(guild, member);
+    hook.editOriginalComponents(
         info("Wiedergabe gestoppt", "Playback stopped", "Die Wiedergabe wurde beendet.", "Playback has ended.")
     ).useComponentsV2().queue();
   }
 
-  private void handleShuffle(SlashCommandInteractionEvent event, Guild guild, Member member, GuildMessageChannel channel) {
+  private void handleShuffle(SlashCommandInteractionEvent event, Guild guild, Member member,
+      GuildMessageChannel channel, PlaybackRequest request) {
     List<Song> songs = apiClient.getAllSongs();
     if (songs.isEmpty()) {
       event.getHook().editOriginalComponents(
@@ -356,7 +409,7 @@ public final class InteractionListener extends ListenerAdapter {
       return;
     }
 
-    playbackService.replaceQueueWithSongs(guild, member, channel, songs, true, language());
+    request.replaceQueue(guild, channel, songs, true, language());
     event.getHook().editOriginalComponents(
         info(
             "Shuffle aktiviert", "Shuffle enabled",
@@ -366,7 +419,8 @@ public final class InteractionListener extends ListenerAdapter {
     ).useComponentsV2().queue();
   }
 
-  private void handleRequestSong(SlashCommandInteractionEvent event, Guild guild, Member member, GuildMessageChannel channel) {
+  private void handleRequestSong(SlashCommandInteractionEvent event, Guild guild, Member member,
+      GuildMessageChannel channel, PlaybackRequest request) {
     int id = (int) event.getOption("id").getAsLong();
     Song song = apiClient.getSongById(id);
     if (song == null) {
@@ -380,7 +434,7 @@ public final class InteractionListener extends ListenerAdapter {
       return;
     }
 
-    playbackService.enqueueSong(guild, member, channel, song, false, language());
+    request.queueSong(guild, channel, song, language());
     event.getHook().editOriginalComponents(
         info(
             "Song hinzugefügt", "Song added",
@@ -390,10 +444,10 @@ public final class InteractionListener extends ListenerAdapter {
     ).useComponentsV2().queue();
   }
 
-  private void handleLyrics(SlashCommandInteractionEvent event) {
-    Song currentSong = playbackService.getCurrentSong(event.getGuild().getId());
+  private void handleLyrics(InteractionHook hook, String guildId, String userId) {
+    Song currentSong = playbackService.getCurrentSong(guildId);
     if (currentSong == null) {
-      event.getHook().editOriginalComponents(
+      hook.editOriginalComponents(
           noPlaybackInfo()
       ).useComponentsV2().queue();
       return;
@@ -403,12 +457,12 @@ public final class InteractionListener extends ListenerAdapter {
     if (song.lyrics() == null && song.id() != null) {
       Song detailed = apiClient.getSongById(song.id());
       if (detailed != null) {
-        song = playbackService.updateCurrentSong(event.getGuild().getId(), detailed);
+        song = detailed;
       }
     }
 
-    if (song == null || song.lyrics() == null || song.lyrics().isBlank()) {
-      event.getHook().editOriginalComponents(
+    if (song.lyrics() == null || song.lyrics().isBlank()) {
+      hook.editOriginalComponents(
           info(
               "Keine Lyrics", "No lyrics",
               "Für diesen Song sind keine Lyrics verfügbar.", "No lyrics are available for this song."
@@ -418,8 +472,8 @@ public final class InteractionListener extends ListenerAdapter {
     }
 
     paginationService.sendPaginatedReply(
-        event.getHook(),
-        event.getUser().getId(),
+        hook,
+        userId,
         ComponentFactory.buildLyricsPages(song, song.lyrics(), language()),
         language()
     );
@@ -448,7 +502,8 @@ public final class InteractionListener extends ListenerAdapter {
     );
   }
 
-  private void handleFavoritesPlay(SlashCommandInteractionEvent event, Guild guild, Member member, GuildMessageChannel channel) throws SQLException {
+  private void handleFavoritesPlay(SlashCommandInteractionEvent event, Guild guild, Member member,
+      GuildMessageChannel channel, PlaybackRequest request) throws SQLException {
     List<Integer> favoriteIds = databaseService.getFavorites(event.getUser().getId());
     if (favoriteIds.isEmpty()) {
       event.getHook().editOriginalComponents(
@@ -469,12 +524,12 @@ public final class InteractionListener extends ListenerAdapter {
       return;
     }
 
-    playbackService.replaceQueueWithSongs(guild, member, channel, songs, true, language());
+    request.replaceQueue(guild, channel, ShuffleUtils.shuffledCopy(songs), false, language());
     event.getHook().editOriginalComponents(
         info(
-            "Favoriten gestartet", "Favorites started",
-            "Deine " + songs.size() + " Favoriten werden jetzt im Shuffle-Modus abgespielt.",
-            "Your " + songs.size() + " favorites are now playing in shuffle mode."
+            "Favoriten gemischt", "Favorites shuffled",
+            "Deine " + songs.size() + " Favoriten wurden einmal gemischt und als Warteschlange übernommen.",
+            "Your " + songs.size() + " favorites were shuffled once and set as the queue."
         )
     ).useComponentsV2().queue();
   }
@@ -573,15 +628,7 @@ public final class InteractionListener extends ListenerAdapter {
       return;
     }
 
-    String result = playbackService.togglePause(guild.getId());
-    event.getHook().editOriginalComponents(
-        info(
-            "paused".equals(result) ? "Wiedergabe pausiert" : "Wiedergabe fortgesetzt",
-            "paused".equals(result) ? "Playback paused" : "Playback resumed",
-            "paused".equals(result) ? "Die Wiedergabe wurde pausiert." : "Die Wiedergabe läuft wieder.",
-            "paused".equals(result) ? "Playback has been paused." : "Playback is running again."
-        )
-    ).useComponentsV2().queue();
+    replyPauseState(event.getHook(), playbackService.togglePause(guild.getId()));
   }
 
   private void handleSkipButton(ButtonInteractionEvent event, Guild guild, Member member) {
@@ -593,18 +640,6 @@ public final class InteractionListener extends ListenerAdapter {
     playbackService.skip(guild.getId());
     event.getHook().editOriginalComponents(
         info("Song übersprungen", "Song skipped", "Der nächste Song wird gestartet.", "The next song is starting.")
-    ).useComponentsV2().queue();
-  }
-
-  private void handleStopButton(ButtonInteractionEvent event, Guild guild, Member member) {
-    String error = voiceAccessError(member, guild, true);
-    if (error != null) {
-      event.getHook().editOriginalComponents(errorInfo(error)).useComponentsV2().queue();
-      return;
-    }
-    playbackService.stop(guild.getId());
-    event.getHook().editOriginalComponents(
-        info("Wiedergabe gestoppt", "Playback stopped", "Die Wiedergabe wurde beendet.", "Playback has ended.")
     ).useComponentsV2().queue();
   }
 
@@ -621,41 +656,6 @@ public final class InteractionListener extends ListenerAdapter {
     event.getHook().editOriginalComponents(
         favoriteUpdatedInfo(currentSong, favoriteAdded)
     ).useComponentsV2().queue();
-  }
-
-  private void handleLyricsButton(ButtonInteractionEvent event, Guild guild) {
-    Song currentSong = playbackService.getCurrentSong(guild.getId());
-    if (currentSong == null) {
-      event.getHook().editOriginalComponents(
-          noPlaybackInfo()
-      ).useComponentsV2().queue();
-      return;
-    }
-
-    Song song = currentSong;
-    if (song.lyrics() == null && song.id() != null) {
-      Song detailed = apiClient.getSongById(song.id());
-      if (detailed != null) {
-        song = playbackService.updateCurrentSong(guild.getId(), detailed);
-      }
-    }
-
-    if (song == null || song.lyrics() == null || song.lyrics().isBlank()) {
-      event.getHook().editOriginalComponents(
-          info(
-              "Keine Lyrics", "No lyrics",
-              "Für diesen Song sind keine Lyrics verfügbar.", "No lyrics are available for this song."
-          )
-      ).useComponentsV2().queue();
-      return;
-    }
-
-    paginationService.sendPaginatedReply(
-        event.getHook(),
-        event.getUser().getId(),
-        ComponentFactory.buildLyricsPages(song, song.lyrics(), language()),
-        language()
-    );
   }
 
   private void handleShuffleButton(ButtonInteractionEvent event, Guild guild, Member member) {
