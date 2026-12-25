@@ -26,6 +26,10 @@ public final class DatabaseService implements AutoCloseable {
   private final HikariDataSource dataSource;
 
   public DatabaseService(BotConfig.DatabaseConfig config) {
+    this.dataSource = new HikariDataSource(poolConfig(config));
+  }
+
+  static HikariConfig poolConfig(BotConfig.DatabaseConfig config) {
     HikariConfig hikariConfig = new HikariConfig();
     hikariConfig.setJdbcUrl(
         "jdbc:mysql://" + config.host() + ":" + config.port() + "/" + config.database()
@@ -33,9 +37,10 @@ public final class DatabaseService implements AutoCloseable {
     );
     hikariConfig.setUsername(config.user());
     hikariConfig.setPassword(config.password());
+    hikariConfig.setMinimumIdle(1);
     hikariConfig.setMaximumPoolSize(10);
     hikariConfig.setPoolName("boocord-music");
-    this.dataSource = new HikariDataSource(hikariConfig);
+    return hikariConfig;
   }
 
   public void initialize() throws SQLException {

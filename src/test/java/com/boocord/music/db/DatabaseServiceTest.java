@@ -3,11 +3,26 @@ package com.boocord.music.db;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.boocord.music.config.BotConfig;
 import com.boocord.music.model.Song;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 
 class DatabaseServiceTest {
+  @Test
+  void poolKeepsOneIdleConnectionAndAllowsTenUnderLoad() {
+    var config = new BotConfig.DatabaseConfig("db.invalid", 3307, "test", "dummy", "music");
+    var pool = DatabaseService.poolConfig(config);
+    pool.validate();
+
+    assertEquals(1, pool.getMinimumIdle());
+    assertEquals(10, pool.getMaximumPoolSize());
+    assertEquals("jdbc:mysql://db.invalid:3307/music?useUnicode=true&characterEncoding=utf8&serverTimezone=UTC",
+        pool.getJdbcUrl());
+    assertEquals(config.user(), pool.getUsername());
+    assertEquals(config.password(), pool.getPassword());
+  }
+
   @Test
   void damagedQueueEntriesDoNotDiscardTheirNeighbors() {
     var queue = DatabaseService.parseSongList("""
