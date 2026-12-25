@@ -4,6 +4,17 @@ All notable changes to this project are documented here. The project follows [Se
 
 ## [Unreleased]
 
+## [5.1.0] - 2026-12-25
+
+### Added
+
+- Measure process, cgroup and Java thread CPU, garbage collection and Discord activity with `diag` in the server console. Use `diag status` to inspect voice connections, players and startup restoration.
+
+### Changed
+
+- Subscribe only to guild and voice state events and keep the voice cache needed for playback. Set the bot's activity at login instead of sending it every five minutes.
+- Initialize Lavaplayer on the first playback request or session restore. Keep one database connection ready when idle and allow up to ten under load.
+
 ## [5.0.3] - 2026-12-25
 
 ### Fixed
@@ -64,7 +75,8 @@ All notable changes to this project are documented here. The project follows [Se
 - Updated direct dependencies and constrained vulnerable transitive dependencies to patched versions
 - Added private vulnerability-reporting guidance and automated dependency updates
 
-[Unreleased]: https://github.com/BoocordStudios/BoocordMusicDiscord/compare/v5.0.3...HEAD
+[Unreleased]: https://github.com/BoocordStudios/BoocordMusicDiscord/compare/v5.1.0...HEAD
+[5.1.0]: https://github.com/BoocordStudios/BoocordMusicDiscord/releases/tag/v5.1.0
 [5.0.3]: https://github.com/BoocordStudios/BoocordMusicDiscord/releases/tag/v5.0.3
 [5.0.2]: https://github.com/BoocordStudios/BoocordMusicDiscord/releases/tag/v5.0.2
 [5.0.1]: https://github.com/BoocordStudios/BoocordMusicDiscord/releases/tag/v5.0.1
