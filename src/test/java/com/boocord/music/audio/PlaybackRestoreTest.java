@@ -98,6 +98,7 @@ class PlaybackRestoreTest {
     service.restoreSessions();
 
     // Leave the load callback pending, as with a stream that has not responded yet.
+    assertEquals("playing=0 paused=0 loading=1 idle=0", service.playbackSummary());
     var order = inOrder(player, manager);
     order.verify(player).setPaused(true);
     order.verify(manager).loadItemOrdered(any(), eq(first.streamUrl()), any(AudioLoadResultHandler.class));
@@ -117,6 +118,7 @@ class PlaybackRestoreTest {
   void completedPausedLoadDoesNotCountPresentListenersUntilResume() throws Exception {
     when(voice.getMembers()).thenReturn(List.of(listener));
     completePausedRestore();
+    assertEquals("playing=0 paused=1 loading=0 idle=0", service.playbackSummary());
     verify(voice, never()).getMembers();
     service.handleVoiceStateUpdate(voiceEvent(true));
     // The public counter reports whole seconds, so allow one full accounting interval.
@@ -350,6 +352,7 @@ class PlaybackRestoreTest {
     service.restoreSessions();
 
     assertNull(service.getState("bad"));
+    assertEquals("saved=2 loadsRequested=1 skipped=0 errors=1", service.restoreSummary());
     assertEquals(1, service.getState("1").pendingSong().id());
     assertEquals(List.of(song(2)), List.copyOf(service.getState("1").queue()));
   }
@@ -361,6 +364,7 @@ class PlaybackRestoreTest {
     service.restoreSessions();
     assertNull(service.getState("1"));
     verify(manager, never()).createPlayer();
+    assertEquals("saved=1 loadsRequested=0 skipped=1 errors=0", service.restoreSummary());
   }
 
   private static PlaybackSession session(String guildId, Song current, List<Song> queue) {

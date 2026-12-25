@@ -51,7 +51,10 @@ public final class PlaybackService {
   private final BotConfig config;
   private final BoocordApiClient apiClient;
   private final DatabaseService databaseService;
-  private final AudioPlayerManager playerManager;
+  // Guarded by this. Lavaplayer starts periodic cleanup as soon as its manager is built.
+  private AudioPlayerManager playerManager;
+  private volatile boolean shuttingDown;
+  private volatile String restoreSummary = "not attempted";
   private final Map<String, GuildPlaybackState> states;
   private final Map<String, RequestGroup> requests = new ConcurrentHashMap<>();
   private final Map<String, Long> activeListening;
@@ -64,9 +67,7 @@ public final class PlaybackService {
       BoocordApiClient apiClient,
       DatabaseService databaseService
   ) {
-    this(jda, config, apiClient, databaseService, new DefaultAudioPlayerManager());
-    // The Boocord API provides direct stream URLs, so no platform-specific clients are needed.
-    playerManager.registerSourceManager(new HttpAudioSourceManager());
+    this(jda, config, apiClient, databaseService, null);
   }
 
   PlaybackService(
@@ -92,36 +93,48 @@ public final class PlaybackService {
     try {
       sessions = databaseService.getPlaybackSessions();
     } catch (SQLException exception) {
+      restoreSummary = "database read failed";
       LOGGER.log(Level.SEVERE, "Failed to read saved playback sessions.", exception);
       return;
     }
 
+    int submitted = 0;
+    int failed = 0;
     for (PlaybackSession session : sessions) {
       try {
-        restoreSession(session);
+        if (restoreSession(session)) {
+          submitted++;
+        }
       } catch (SQLException | RuntimeException exception) {
+        failed++;
         LOGGER.log(Level.WARNING, "Failed to restore playback for guild " + session.guildId(), exception);
       }
     }
+    restoreSummary = "saved=" + sessions.size() + " loadsRequested=" + submitted
+        + " skipped=" + (sessions.size() - submitted - failed) + " errors=" + failed;
   }
 
-  private void restoreSession(PlaybackSession session) throws SQLException {
+  public String restoreSummary() {
+    return restoreSummary;
+  }
+
+  private boolean restoreSession(PlaybackSession session) throws SQLException {
     Guild guild = jda.getGuildById(session.guildId());
     if (guild == null) {
       databaseService.deletePlaybackSession(session.guildId());
-      return;
+      return false;
     }
 
     AudioChannel voiceChannel = guild.getVoiceChannelById(session.voiceChannelId());
     GuildMessageChannel textChannel = jda.getChannelById(GuildMessageChannel.class, session.textChannelId());
     if (voiceChannel == null || textChannel == null) {
       databaseService.deletePlaybackSession(session.guildId());
-      return;
+      return false;
     }
     if (!canPlayIn(guild, voiceChannel)) {
       LOGGER.warning("Skipping saved session for guild " + guild.getId() + ", channel "
           + voiceChannel.getId() + ". Missing VOICE_CONNECT or VOICE_SPEAK permission.");
-      return;
+      return false;
     }
 
     List<Song> songs = new ArrayList<>();
@@ -132,7 +145,7 @@ public final class PlaybackService {
     songs.removeIf(song -> apiClient.toSessionSong(song).streamUrl() == null);
     if (songs.isEmpty()) {
       LOGGER.warning("No playable songs in saved session for guild " + guild.getId());
-      return;
+      return false;
     }
 
     GuildPlaybackState state = getOrCreateState(guild);
@@ -146,6 +159,7 @@ public final class PlaybackService {
         songs.subList(1, songs.size()).forEach(song -> state.enqueue(song, song.automatic()));
         connect(guild, state, voiceChannel, textChannel);
         startSong(guild, state, songs.get(0), false);
+        return true;
       }
     } catch (RuntimeException exception) {
       states.remove(guild.getId(), state);
@@ -155,7 +169,34 @@ public final class PlaybackService {
     }
   }
 
+  public String playbackSummary() {
+    int playing = 0, paused = 0, loading = 0, idle = 0;
+    for (GuildPlaybackState state : states.values()) {
+      if (state.retired()) {
+        continue;
+      }
+      if (state.pendingSong() != null) {
+        loading++;
+      } else if (state.currentSong() == null) {
+        idle++;
+      } else if (state.audioPlayer().isPaused()) {
+        paused++;
+      } else {
+        playing++;
+      }
+    }
+    return "playing=" + playing + " paused=" + paused + " loading=" + loading + " idle=" + idle;
+  }
+
   public void shutdown() {
+    AudioPlayerManager manager;
+    synchronized (this) {
+      if (shuttingDown) {
+        return;
+      }
+      shuttingDown = true;
+      manager = playerManager;
+    }
     Set<String> guildIds = Set.copyOf(states.keySet());
     for (String guildId : guildIds) {
       try {
@@ -171,7 +212,9 @@ public final class PlaybackService {
     }
     scheduler.shutdownNow();
     persistTasks.clear();
-    playerManager.shutdown();
+    if (manager != null) {
+      manager.shutdown();
+    }
   }
 
   public GuildPlaybackState getState(String guildId) {
@@ -823,8 +866,26 @@ public final class PlaybackService {
     return (int) states.values().stream().filter(state -> state.currentSong() != null).count();
   }
 
-  private GuildPlaybackState getOrCreateState(Guild guild) {
+  private void requireRunning() {
+    if (shuttingDown) {
+      throw new IllegalStateException("Playback service is shutting down.");
+    }
+  }
+
+  private synchronized GuildPlaybackState getOrCreateState(Guild guild) {
+    requireRunning();
     return states.computeIfAbsent(guild.getId(), ignored -> {
+      if (playerManager == null) {
+        // The Boocord API provides direct stream URLs.
+        var manager = new DefaultAudioPlayerManager();
+        try {
+          manager.registerSourceManager(new HttpAudioSourceManager());
+          playerManager = manager;
+        } catch (RuntimeException | Error failure) {
+          manager.shutdown();
+          throw failure;
+        }
+      }
       var audioPlayer = playerManager.createPlayer();
       audioPlayer.setVolume(config.player().defaultVolumePercent());
       GuildPlaybackState state = new GuildPlaybackState(guild.getId(), audioPlayer);
@@ -958,6 +1019,11 @@ public final class PlaybackService {
       state.audioPlayer().stopTrack();
     }
     long version = state.beginLoad(sanitized);
+    // Shutdown snapshots every guild under its lock before closing Lavaplayer.
+    // Leave the next track reserved for that snapshot instead of reporting a failure.
+    if (shuttingDown) {
+      return;
+    }
     CompletableFuture<AudioTrack> loading;
     try {
       loading = sanitized.streamUrl() == null
@@ -972,7 +1038,7 @@ public final class PlaybackService {
 
   private void finishLoad(Guild guild, GuildPlaybackState state, long version, AudioTrack track, Throwable error) {
     synchronized (state.lock()) {
-      if (state.retired() || state.loadVersion() != version || states.get(guild.getId()) != state) {
+      if (shuttingDown || state.retired() || state.loadVersion() != version || states.get(guild.getId()) != state) {
         return;
       }
       if (error != null) {
