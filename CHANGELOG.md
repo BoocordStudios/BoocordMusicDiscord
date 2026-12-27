@@ -4,6 +4,17 @@ All notable changes to this project are documented here. The project follows [Se
 
 ## [Unreleased]
 
+## [5.1.1] - 2026-12-27
+
+### Changed
+
+- Updated the Discord client to JDA 6.7.0 and the DAVE voice libraries to 0.2.0.
+- Updated MySQL Connector/J, JSON and media processing dependencies, and the build and test tools.
+
+### Fixed
+
+- Aligned the SLF4J API and logging provider at 2.0.20 to resolve a build conflict during dependency updates.
+
 ## [5.1.0] - 2026-12-25
 
 ### Added
@@ -75,7 +86,8 @@ All notable changes to this project are documented here. The project follows [Se
 - Updated direct dependencies and constrained vulnerable transitive dependencies to patched versions
 - Added private vulnerability-reporting guidance and automated dependency updates
 
-[Unreleased]: https://github.com/BoocordStudios/BoocordMusicDiscord/compare/v5.1.0...HEAD
+[Unreleased]: https://github.com/BoocordStudios/BoocordMusicDiscord/compare/v5.1.1...HEAD
+[5.1.1]: https://github.com/BoocordStudios/BoocordMusicDiscord/releases/tag/v5.1.1
 [5.1.0]: https://github.com/BoocordStudios/BoocordMusicDiscord/releases/tag/v5.1.0
 [5.0.3]: https://github.com/BoocordStudios/BoocordMusicDiscord/releases/tag/v5.0.3
 [5.0.2]: https://github.com/BoocordStudios/BoocordMusicDiscord/releases/tag/v5.0.2
