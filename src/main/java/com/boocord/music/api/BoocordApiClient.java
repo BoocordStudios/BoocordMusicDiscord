@@ -274,7 +274,7 @@ public final class BoocordApiClient {
         }
 
         if (response.statusCode() < 200 || response.statusCode() >= 300) {
-          throw new IllegalStateException("HTTP " + response.statusCode() + " für " + uri.getPath());
+          throw new IllegalStateException("HTTP " + response.statusCode() + " for " + uri.getPath());
         }
 
         JsonObject json = gson.fromJson(response.body(), JsonObject.class);
@@ -294,12 +294,12 @@ public final class BoocordApiClient {
     }
 
     if (lastInterrupt != null) {
-      throw new IllegalStateException("API-Anfrage wurde unterbrochen.", lastInterrupt);
+      throw new IllegalStateException("API request interrupted.", lastInterrupt);
     }
     if (lastIoException != null) {
-      throw new IllegalStateException("API-Anfrage fehlgeschlagen.", lastIoException);
+      throw new IllegalStateException("API request failed.", lastIoException);
     }
-    throw Objects.requireNonNullElseGet(lastRuntime, () -> new IllegalStateException("API-Anfrage fehlgeschlagen."));
+    throw Objects.requireNonNullElseGet(lastRuntime, () -> new IllegalStateException("API request failed."));
   }
 
   private String buildQueryString(Map<String, String> params) {

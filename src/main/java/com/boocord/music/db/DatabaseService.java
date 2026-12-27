@@ -5,10 +5,9 @@ import com.boocord.music.model.PlaybackSession;
 import com.boocord.music.model.Song;
 import com.boocord.music.model.UserLanguage;
 import com.google.gson.Gson;
-import com.google.gson.reflect.TypeToken;
+import com.google.gson.JsonParser;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
-import java.lang.reflect.Type;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -16,20 +15,21 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Objects;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
 public final class DatabaseService implements AutoCloseable {
   private static final Logger LOGGER = Logger.getLogger(DatabaseService.class.getName());
   private static final int MAX_PERSISTED_QUEUE_SONGS = 100;
-  private static final Type SONG_LIST_TYPE = new TypeToken<List<Song>>() {
-  }.getType();
+  private static final Gson gson = new Gson();
 
   private final HikariDataSource dataSource;
-  private final Gson gson;
 
   public DatabaseService(BotConfig.DatabaseConfig config) {
+    this.dataSource = new HikariDataSource(poolConfig(config));
+  }
+
+  static HikariConfig poolConfig(BotConfig.DatabaseConfig config) {
     HikariConfig hikariConfig = new HikariConfig();
     hikariConfig.setJdbcUrl(
         "jdbc:mysql://" + config.host() + ":" + config.port() + "/" + config.database()
@@ -37,10 +37,10 @@ public final class DatabaseService implements AutoCloseable {
     );
     hikariConfig.setUsername(config.user());
     hikariConfig.setPassword(config.password());
+    hikariConfig.setMinimumIdle(1);
     hikariConfig.setMaximumPoolSize(10);
     hikariConfig.setPoolName("boocord-music");
-    this.dataSource = new HikariDataSource(hikariConfig);
-    this.gson = new Gson();
+    return hikariConfig;
   }
 
   public void initialize() throws SQLException {
@@ -342,7 +342,8 @@ public final class DatabaseService implements AutoCloseable {
         song.streamUrl(),
         song.thumbnail(),
         song.thumbnailUrl(),
-        null
+        null,
+        song.automatic()
     );
   }
 
@@ -353,20 +354,31 @@ public final class DatabaseService implements AutoCloseable {
     try {
       return gson.fromJson(raw, Song.class);
     } catch (RuntimeException exception) {
-      LOGGER.log(Level.WARNING, "Ungültige Songdaten in einer gespeicherten Playback-Session.", exception);
+      LOGGER.log(Level.WARNING, "Invalid song data in a saved playback session.", exception);
       return null;
     }
   }
 
-  private List<Song> parseSongList(String raw) {
+  static List<Song> parseSongList(String raw) {
     if (raw == null || raw.isBlank()) {
       return List.of();
     }
     try {
-      List<Song> songs = gson.fromJson(raw, SONG_LIST_TYPE);
-      return songs == null ? List.of() : songs.stream().filter(Objects::nonNull).toList();
+      var entries = JsonParser.parseString(raw).getAsJsonArray();
+      List<Song> songs = new ArrayList<>();
+      for (var entry : entries) {
+        if (!entry.isJsonObject()) {
+          continue;
+        }
+        try {
+          songs.add(gson.fromJson(entry, Song.class));
+        } catch (RuntimeException exception) {
+          LOGGER.log(Level.WARNING, "Skipping an invalid song in a saved queue.", exception);
+        }
+      }
+      return songs;
     } catch (RuntimeException exception) {
-      LOGGER.log(Level.WARNING, "Ungültige Queue-Daten in einer gespeicherten Playback-Session.", exception);
+      LOGGER.log(Level.WARNING, "Invalid queue data in a saved playback session.", exception);
       return List.of();
     }
   }
